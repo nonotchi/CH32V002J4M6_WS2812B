@@ -1,0 +1,315 @@
+ ▐▛███▛█   Claude Code v2.1.346
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   ~\mounriver-studio-projects\CH32V002J4M6_WS2812B
+
+
+❯ CH32V002J4M6でWS2812Bを制御するコードを書いてください。LEDの個数はマクロで変  
+  更可能にし、虹色に光が流れる(ゲーミングキーボードのような)制御をしてください  
+  。WS2812BへのGPIOはPA1を使用することとします。                                
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+● PA1はTIM1_CH2のデフォルトピンなので、タイマーPWMとDMA（ダブルバッファの循環モ
+  ード）で出力を組み、これからファイルを書きます。 · summary
+
+● Write(User\ws2812b.h)
+  ⎿  Wrote 26 lines to User\ws2812b.h
+      1 /*
+      2  * ws2812b.h
+      3  *
+      4  * WS2812B driver for CH32V002 (PA1 = TIM1_CH2, PWM + circular DM
+        A)
+      5  */
+      6 #ifndef __WS2812B_H
+      7 #define __WS2812B_H
+      8 
+      9 #include "ch32v00X.h"
+     … +17 lines (ctrl+o to expand)
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Write(User\ws2812b.c)
+  ⎿  Wrote 257 lines to User\ws2812b.c
+       1 /*
+       2  * ws2812b.c
+       3  *
+       4  * WS2812B driver for CH32V002
+       5  *
+       6  *  - Output pin : PA1 (TIM1_CH2, default mapping)
+       7  *  - TIM1 makes an 800 kHz PWM. The duty of each period encodes
+          one bit.
+       8  *  - DMA1 Channel5 (TIM1_UP request) writes the next duty value
+          into
+     … +249 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Now main.c (I'll replace the original USART sample):
+
+● Write(User\main.c)
+  ⎿  Added 52 lines, removed 70 lines
+        1  /********************************** (C) COPYRIGHT ************
+           *******************
+        2   * File Name          : main.c
+        3 - * Author             : WCH                                   
+        4 - * Version            : V1.0.0                                
+        5 - * Date               : 2024/01/01                            
+        6 - * Description        : Main program body.                    
+        7 - *************************************************************
+          -********************                                          
+        8 - * Copyright (c) 2021 Nanjing Qinheng Microelectronics Co., Lt
+          -d.                                                            
+        9 - * Attention: This software (modified or not) and binary are u
+          -sed for                                                       
+       10 - * microcontroller manufactured by Nanjing Qinheng Microelectr
+          -onics.                                                        
+       11 - *************************************************************
+          -******************/                                           
+        3 + * Description        : WS2812B rainbow flow (gaming keyboard 
+          +style) on CH32V002J4M6                                        
+        4 + *************************************************************
+          +********************/                                         
+        5 
+        6  /*
+        7   *@Note
+       15 - *Multiprocessor communication mode routine:                  
+       16 - *Master:USART1_Tx(PD5)\USART1_Rx(PD6).                       
+       17 - *This routine demonstrates that USART1 receives the data sent
+          - by CH341 and inverts                                         
+       18 - *it and sends it (baud rate 115200).                         
+        8 + * WS2812B DIN <- PA1 (TIM1_CH2)                              
+        9   *
+       20 - *Hardware connection:PD5 -- Rx                               
+       21 - *                     PD6 -- Tx                              
+       10 + * The number of LEDs is set by WS2812B_LED_NUM (ws2812b.h, or
+          + pass                                                         
+       11 + * -DWS2812B_LED_NUM=xx to the compiler).                     
+       12   *
+       13 + * On the SOP8 package PA1 shares a pin with PA2. Leave PA2 as
+          + an input                                                     
+       14 + * (its reset state).                                         
+       15   */
+       16 
+       17  #include "debug.h"
+       18 +#include "ws2812b.h"                                          
+       19 
+       20 +/* ---- Effect settings --------------------------------------
+          +------------- */                                              
+       21 +#define RAINBOW_BRIGHTNESS   64    /* 0-255, max brightness (l
+          +ower = less current) */                                       
+       22 +#define RAINBOW_SPREAD       1     /* how many full rainbows f
+          +it along the strip   */                                       
+       23 +#define RAINBOW_SPEED        8     /* hue step per frame (0-15
+          +35 = one full turn)  */                                       
+       24 +#define RAINBOW_FRAME_MS     20    /* frame time [ms]         
+          +                     */                                       
+       25 
+       28 -/* Global define */                                           
+       26 +#define HUE_MAX              1536  /* 6 segments x 256 steps *
+          +/                                                             
+       27 
+       30 -                                                              
+       31 -/* Global Variable */                                         
+       32 -vu8 val;                                                      
+       33 -                                                              
+       28  /*************************************************************
+           ********
+       35 - * @fn      USARTx_CFG                                        
+       29 + * @fn      hue_to_rgb                                        
+       30   *
+       37 - * @brief   Initializes the USART1 peripheral.                
+       38 - *                                                            
+       39 - * @return  none                                              
+       40 - */                                                           
+       41 -void USARTx_CFG(void)                                         
+       31 + * @brief   Full-saturation HSV -> RGB.                       
+       32 + *          hue: 0..1535, val: 0..255                         
+       33 + *************************************************************
+          +********/                                                     
+       34 +static void hue_to_rgb(uint16_t hue, uint8_t val, uint8_t *r, 
+          +uint8_t *g, uint8_t *b)                                       
+       35  {
+       43 -    GPIO_InitTypeDef  GPIO_InitStructure = {0};               
+       44 -    USART_InitTypeDef USART_InitStructure = {0};              
+       36 +    uint8_t  seg  = hue >> 8;          /* 0..5 */             
+       37 +    uint8_t  frac = hue & 0xFF;        /* 0..255 */           
+       38 +    uint8_t  up   = (uint16_t)frac * val / 255;               
+       39 +    uint8_t  down = val - up;                                 
+       40 
+       46 -    RCC_PB2PeriphClockCmd(RCC_PB2Periph_GPIOD | RCC_PB2Periph_
+          -USART1, ENABLE);                                              
+       47 -                                                              
+       48 -    /* USART1 TX-->D.5   RX-->D.6 */                          
+       49 -    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_5;                 
+       50 -    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_30MHz;         
+       51 -    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AF_PP;           
+       52 -    GPIO_Init(GPIOD, &GPIO_InitStructure);                    
+       53 -    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_6;                 
+       54 -    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IN_FLOATING;     
+       55 -    GPIO_Init(GPIOD, &GPIO_InitStructure);                    
+       56 -                                                              
+       57 -    USART_InitStructure.USART_BaudRate = 115200;              
+       58 -    USART_InitStructure.USART_WordLength = USART_WordLength_8b
+          -;                                                             
+       59 -    USART_InitStructure.USART_StopBits = USART_StopBits_1;    
+       60 -    USART_InitStructure.USART_Parity = USART_Parity_No;       
+       61 -    USART_InitStructure.USART_HardwareFlowControl = USART_Hard
+          -wareFlowControl_None;                                         
+       62 -    USART_InitStructure.USART_Mode = USART_Mode_Tx | USART_Mod
+          -e_Rx;                                                         
+       63 -                                                              
+       64 -    USART_Init(USART1, &USART_InitStructure);                 
+       65 -    USART_Cmd(USART1, ENABLE);                                
+       41 +    switch(seg)                                               
+       42 +    {                                                         
+       43 +        case 0:  *r = val;  *g = up;   *b = 0;    break;   /* 
+          +red     -> yellow  */                                         
+       44 +        case 1:  *r = down; *g = val;  *b = 0;    break;   /* 
+          +yellow  -> green   */                                         
+       45 +        case 2:  *r = 0;    *g = val;  *b = up;   break;   /* 
+          +green   -> cyan    */                                         
+       46 +        case 3:  *r = 0;    *g = down; *b = val;  break;   /* 
+          +cyan    -> blue    */                                         
+       47 +        case 4:  *r = up;   *g = 0;    *b = val;  break;   /* 
+          +blue    -> magenta */                                         
+       48 +        default: *r = val;  *g = 0;    *b = down; break;   /* 
+          +magenta -> red     */                                         
+       49 +    }                                                         
+       50  }
+       51 
+       52  /*************************************************************
+           ********
+       53   * @fn      main
+       70 - *                                                            
+       71 - * @brief   Main program.                                     
+       72 - *                                                            
+       73 - * @return  none                                              
+       74 - */                                                           
+       54 + *************************************************************
+          +********/                                                     
+       55  int main(void)
+       56  {
+       57 +    uint16_t base_hue = 0;                                    
+       58 +    uint16_t i;                                               
+       59 +    uint8_t  r, g, b;                                         
+       60 +                                                              
+       61      NVIC_PriorityGroupConfig(NVIC_PriorityGroup_1);
+       62      SystemCoreClockUpdate();
+       63      Delay_Init();
+       80 -#if (SDI_PRINT == SDI_PR_OPEN)                                
+       81 -    SDI_Printf_Enable();                                      
+       82 -#else                                                         
+       83 -    USART_Printf_Init(115200);                                
+       84 -#endif                                                        
+       85 -    printf("SystemClk:%d\r\n",SystemCoreClock);               
+       86 -    printf( "ChipID:%08x\r\n", DBGMCU_GetCHIPID() );          
+       64 
+       88 -    USARTx_CFG();                                             
+       65 +    ws2812b_init();                                           
+       66 +    ws2812b_show();                    /* all off */          
+       67 
+       68      while(1)
+       69      {
+       92 -                                                              
+       93 -        while(USART_GetFlagStatus(USART1, USART_FLAG_RXNE) == 
+          -RESET)                                                        
+       70 +        for(i = 0; i < WS2812B_LED_NUM; i++)                  
+       71          {
+       95 -            /* waiting for receiving finish */                
+       72 +            /* Hue shifts along the strip, so the rainbow appe
+          +ars to flow */                                                
+       73 +            uint16_t hue = (uint16_t)((base_hue +             
+       74 +                           (uint32_t)i * HUE_MAX * RAINBOW_SPR
+          +EAD / WS2812B_LED_NUM) % HUE_MAX);                            
+       75 +            hue_to_rgb(hue, RAINBOW_BRIGHTNESS, &r, &g, &b);  
+       76 +            ws2812b_set_rgb(i, r, g, b);                      
+       77          }
+       97 -        val = (USART_ReceiveData(USART1));                    
+       98 -        USART_SendData(USART1, ~val);                         
+       99 -        while(USART_GetFlagStatus(USART1, USART_FLAG_TXE) == R
+          -ESET)                                                         
+      100 -        {                                                     
+      101 -            /* waiting for sending finish */                  
+      102 -        }                                                     
+       78 +                                                              
+       79 +        ws2812b_show();                                       
+       80 +                                                              
+       81 +        /* Subtracting makes the colours move from LED 0 towar
+          +d the end of the strip */                                     
+       82 +        base_hue = (base_hue + HUE_MAX - RAINBOW_SPEED) % HUE_
+          +MAX;                                                          
+       83 +                                                              
+       84 +        Delay_Ms(RAINBOW_FRAME_MS);                           
+       85      }
+       86  }
+
+● Now I'll check whether a RISC-V toolchain is on the machine so I can test the
+  build.
+
+  Searched for 1 pattern, listed 1 directory, ran 1 shell command (ctrl+o to expand)
+
+● WS2812Bのドライバと、虹色が流れるエフェクトを実装しました。WCHのGCC12ツールチ
+  ェーンでのビルドは、自分のコードに警告なし(警告はWCH付属の debug.c
+  だけ)で通りました。サイズはFlash 約3.9KB、RAM 約0.7KBです。実機ではまだ動かし
+  ていないので、波形とLEDの点灯は実物で確認してください。
+
+  ファイル
+
+  - User/ws2812b.h / User/ws2812b.c:WS2812Bドライバ(新規)
+  - User/main.c:虹色が流れるエフェクト。元のUSARTエコーのサンプルは置き換えまし
+    た
+
+  しくみ
+
+  CPUで直接ピンを上げ下げする方式(ソフトでのビットバン)は、48MHz動作だとFlashの
+  読み出し待ちでタイミングが崩れやすいため使っていません。代わりにタイマーとDMA
+  で信号を作っています。
+
+  - PA1 = TIM1_CH2(リマップなしの初期配置)を800kHzのPWMで動かし、1周期で1ビット
+    を送ります。デューティ比で0と1を表します。
+    - 0ビットのHigh時間:16カウント = 0.33µs
+    - 1ビットのHigh時間:36カウント = 0.75µs
+    - この値は旧版・新版どちらのWS2812Bデータシートの許容範囲にも入ります。
+  - DMA1 Channel5(TIM1の更新イベントで起動)が、周期ごとに次のデューティ値を
+    TIM1->CH2CVR に書き込みます。
+  - DMAは2つのバッファを交互に使う循環モードです。片方を送っている間に、割り込み
+    でもう片方へ次のLEDのデータを詰めます。そのため送信用バッファは96バイト固定
+    で、LEDの数が増えてもRAMは色データの1個あたり3バイトしか増えません。
+  - データを送り終えたあとは、Lowを約360µs出してリセット(ラッチ)してから送信を止
+    めます。ws2812b_show() はこのリセットまで終わってから戻ります。
+
+  設定用マクロ
+
+  ┌────────────────────┬────────────────────────┬────────────────────────────┐
+  │       マクロ       │          場所          │            内容            │
+  ├────────────────────┼────────────────────────┼────────────────────────────┤
+  │ WS2812B_LED_NUM    │ ws2812b.h(コンパイラの │ LEDの個数(初期値16)        │
+  │                    │  -D 指定でも変更可)    │                            │
+  ├────────────────────┼────────────────────────┼────────────────────────────┤
+  │ RAINBOW_BRIGHTNESS │ main.c                 │ 最大の明るさ(0〜255、初期  │
+  │                    │                        │ 値64)                      │
+  ├────────────────────┼────────────────────────┼────────────────────────────┤
+  │ RAINBOW_SPREAD     │ main.c                 │ LEDの列全体に虹を何周分並  │
+  │                    │                        │ べるか                     │
+  ├────────────────────┼────────────────────────┼────────────────────────────┤
+  │ RAINBOW_SPEED      │ main.c                 │ 流れる速さ(1フレームで進む │
+  │                    │                        │ 色相の量、1536で1周)       │
+  ├────────────────────┼────────────────────────┼────────────────────────────┤
+  │ RAINBOW_FRAME_MS   │ main.c                 │ 1フレームの間隔(ms)        │
+  └────────────────────┴────────────────────────┴────────────────────────────┘
+
+  注意点
+
+  - SOP8パッケージでは、PA1はPA2と同じ1本のピンを共有していることが多いです。
+    その場合はPA2をリセット時のまま入力にしておいてください。今のコードはPA2を設
+    定していません。
+  - PA1は外付け発振子の入力(OSCI)と兼用です。今の設定は内蔵発振(HSI)で48MHzなの
+    で問題ありません。
+  - タイミングは48MHz動作を前提にしています。system_ch32v00X.c
+    でクロックを変えた場合は、ws2812b.c の WS_TIM_CLK も合わせて変えてください。
+  - 電源を3.3Vにしている場合、WS2812Bの入力のHigh判定(0.7×VDD)に届かないことがあ
+    ります。LEDを5Vで動かすなら、レベル変換を入れると安定します。
+  - 全点灯・最大輝度だとLED1個あたり約60mA流れます。明るさを上げるときは電源容量
+    に注意してください。
+
+✻ Worked for 3m 12s · done 2:57
